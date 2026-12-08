@@ -1,60 +1,115 @@
-import java.io.FileInputStream;
+import java.io.BufferedReader;
+import java.io.FileReader;
 import java.io.IOException;
-import java.util.Properties;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
- * Partes III y IV: carga de {@code config/application.properties} y política de precedencia
- * (argumentos > variables de ambiente > archivo de propiedades > valores predeterminados).
+ * Aplicación principal que carga su configuración externa mediante {@link Configuracion}, procesa
+ * un archivo CSV numérico y guarda un resumen estadístico en el directorio de salida configurado.
  */
 public class AnalizadorCSV {
 
+  /**
+   * Punto de entrada de la aplicación.
+   *
+   * @param args argumentos opcionales: {@code [archivo.csv] [separador] [directorioSalida]}
+   */
   public static void main(String[] args) {
-    Properties propiedades = new Properties();
-    try (FileInputStream entrada = new FileInputStream("config/application.properties")) {
-      propiedades.load(entrada);
-    } catch (IOException e) {
-      System.out.println("Se utilizará configuración predeterminada.");
-    }
+    Configuracion configuracion = new Configuracion(args);
 
-    // 1. Valores predeterminados -> 2. Archivo properties
-    String archivo = propiedades.getProperty("archivo", "datos/datos.csv");
-    String separador = propiedades.getProperty("separador", ",");
-    String directorioSalida = propiedades.getProperty("directorioSalida", "salida");
-    boolean mostrarDetalles =
-        Boolean.parseBoolean(propiedades.getProperty("mostrarDetalles", "false"));
-    int maxRegistros = parsearEnteroSeguro(propiedades.getProperty("maxRegistros", "100"), 100);
+    System.out.println("=== Configuración de la aplicación ===");
+    System.out.println("Archivo          : " + configuracion.getArchivo());
+    System.out.println("Separador        : " + configuracion.getSeparador());
+    System.out.println("Salida           : " + configuracion.getDirectorioSalida());
+    System.out.println("Mostrar detalles : " + configuracion.isMostrarDetalles());
+    System.out.println("Máx. registros   : " + configuracion.getMaxRegistros());
 
-    // 3. Variables de ambiente
-    separador = System.getenv().getOrDefault("CSV_SEPARATOR", separador);
-    directorioSalida = System.getenv().getOrDefault("ANALIZADOR_OUTPUT", directorioSalida);
-
-    // 4. Argumentos de línea de comandos (máxima prioridad)
-    if (args.length >= 1) {
-      archivo = args[0];
-    }
-    if (args.length >= 2) {
-      separador = args[1];
-    }
-
-    System.out.println("Archivo: " + archivo);
-    System.out.println("Separador: " + separador);
-    System.out.println("Directorio: " + directorioSalida);
-    System.out.println("Mostrar detalles: " + mostrarDetalles);
-    System.out.println("Máx. registros: " + maxRegistros);
+    procesarArchivo(configuracion);
   }
 
-  private static int parsearEnteroSeguro(String valor, int predeterminado) {
+  private static void procesarArchivo(Configuracion config) {
+    List<Double> valores = new ArrayList<>();
+    String regexSeparador = Pattern.quote(config.getSeparador());
+
+    try (BufferedReader lector =
+        new BufferedReader(new FileReader(config.getArchivo(), StandardCharsets.UTF_8))) {
+      String linea;
+      boolean primeraLinea = true;
+
+      while ((linea = lector.readLine()) != null && valores.size() < config.getMaxRegistros()) {
+        String limpia = linea.trim();
+        if (limpia.isEmpty()) {
+          continue;
+        }
+        String[] columnas = limpia.split(regexSeparador);
+        String primeraColumna = columnas[0].trim();
+
+        try {
+          double valor = Double.parseDouble(primeraColumna);
+          valores.add(valor);
+          primeraLinea = false;
+        } catch (NumberFormatException e) {
+          if (primeraLinea) {
+            primeraLinea = false; // Encabezado opcional (p. ej. "valor")
+            continue;
+          }
+          System.err.println("Registro ignorado (no numérico): '" + primeraColumna + "'");
+        }
+      }
+    } catch (IOException e) {
+      System.err.println("Error al leer '" + config.getArchivo() + "': " + e.getMessage());
+      return;
+    }
+
+    if (valores.isEmpty()) {
+      System.out.println("No se encontraron valores numéricos para analizar.");
+      return;
+    }
+
+    double suma = 0.0;
+    double minimo = Double.POSITIVE_INFINITY;
+    double maximo = Double.NEGATIVE_INFINITY;
+    for (double v : valores) {
+      suma += v;
+      if (v < minimo) {
+        minimo = v;
+      }
+      if (v > maximo) {
+        maximo = v;
+      }
+    }
+    double promedio = suma / valores.size();
+
+    StringBuilder reporte = new StringBuilder();
+    reporte.append("\n=== Resumen del análisis CSV ===\n");
+    if (config.isMostrarDetalles()) {
+      reporte.append("Valores leídos   : ").append(valores).append('\n');
+    }
+    reporte.append(String.format(Locale.US, "Registros (n)    : %d%n", valores.size()));
+    reporte.append(String.format(Locale.US, "Suma             : %.2f%n", suma));
+    reporte.append(String.format(Locale.US, "Mínimo           : %.2f%n", minimo));
+    reporte.append(String.format(Locale.US, "Máximo           : %.2f%n", maximo));
+    reporte.append(String.format(Locale.US, "Promedio         : %.2f%n", promedio));
+
+    System.out.print(reporte);
+    guardarResumen(config.getDirectorioSalida(), reporte.toString());
+  }
+
+  private static void guardarResumen(String directorioSalida, String contenido) {
     try {
-      int n = Integer.parseInt(valor.trim());
-      return n > 0 ? n : predeterminado;
-    } catch (NumberFormatException e) {
-      System.err.println(
-          "Advertencia: valor inválido para maxRegistros ('"
-              + valor
-              + "'). Se usará "
-              + predeterminado
-              + ".");
-      return predeterminado;
+      Path dir = Path.of(directorioSalida);
+      Files.createDirectories(dir);
+      Path salida = dir.resolve("resumen.txt");
+      Files.writeString(salida, contenido, StandardCharsets.UTF_8);
+      System.out.println("Resumen guardado en: " + salida);
+    } catch (IOException e) {
+      System.err.println("No fue posible guardar el resumen: " + e.getMessage());
     }
   }
 }
