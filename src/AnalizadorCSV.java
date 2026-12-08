@@ -1,5 +1,6 @@
 /**
- * Versión inicial (Parte I): lectura y validación de argumentos de línea de comandos.
+ * Parte II: lectura de argumentos de línea de comandos y variables de ambiente con valores
+ * predeterminados.
  */
 public class AnalizadorCSV {
 
@@ -10,12 +11,15 @@ public class AnalizadorCSV {
     }
 
     String archivo = args[0];
-    String separador = ",";
+    String separador = System.getenv().getOrDefault("CSV_SEPARATOR", ",");
     if (args.length >= 2) {
       separador = args[1];
     }
 
+    String directorioSalida = System.getenv().getOrDefault("ANALIZADOR_OUTPUT", "salida");
+
     System.out.println("Archivo: " + archivo);
     System.out.println("Separador: " + separador);
+    System.out.println("Directorio de salida: " + directorioSalida);
   }
 }
